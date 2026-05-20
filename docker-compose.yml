@@ -1,0 +1,92 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: cs2prices
+      POSTGRES_USER: ${POSTGRES_USER:-cs2}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cs2} -d cs2prices"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  poller:
+    build:
+      context: ./poller
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-cs2}:${POSTGRES_PASSWORD}@db:5432/cs2prices
+      REDIS_URL: redis://redis:6379
+      CSFLOAT_API_KEY: ${CSFLOAT_API_KEY:-}
+      DMARKET_PUBLIC_KEY: ${DMARKET_PUBLIC_KEY:-}
+      DMARKET_PRIVATE_KEY: ${DMARKET_PRIVATE_KEY:-}
+      STEAMANALYST_API_KEY: ${STEAMANALYST_API_KEY:-}
+      SKINPORT_CLIENT_ID: ${SKINPORT_CLIENT_ID:-}
+      SKINPORT_CLIENT_SECRET: ${SKINPORT_CLIENT_SECRET:-}
+      BUFF163_SESSION: ${BUFF163_SESSION:-}
+      BUFF163_PROXY: ${BUFF163_PROXY:-}
+      POLL_INTERVAL_SEC: ${POLL_INTERVAL_SEC:-600}
+      NODE_ENV: production
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-cs2}:${POSTGRES_PASSWORD}@db:5432/cs2prices
+      REDIS_URL: redis://redis:6379
+      ORIGIN: ${ORIGIN:-http://localhost:3000}
+      NODE_ENV: production
+    ports:
+      - "3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    labels:
+      autoheal: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/stats || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  autoheal:
+    image: willfarrell/autoheal:latest
+    restart: always
+    environment:
+      AUTOHEAL_CONTAINER_LABEL: autoheal
+      AUTOHEAL_INTERVAL: 10
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+
+volumes:
+  postgres_data:
+  redis_data:
