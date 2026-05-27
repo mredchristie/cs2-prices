@@ -3,26 +3,16 @@ import { db } from './lib/db.js'
 import { refreshFxRates } from './lib/fx.js'
 import { refreshImages } from './lib/images.js'
 import { SkinportAdapter } from './adapters/skinport.js'
-import { CSFloatAdapter } from './adapters/csfloat.js'
 import { DMarketAdapter } from './adapters/dmarket.js'
 import { WaxpeerAdapter } from './adapters/waxpeer.js'
-import { Buff163Adapter } from './adapters/buff163.js'
-import { CsMoneyAdapter } from './adapters/csmoney.js'
-import { SkinsMonkeyAdapter } from './adapters/skinsmonkey.js'
 import { SteamAnalystAdapter } from './adapters/steamanalyst.js'
 import type { MarketplaceAdapter, NormalisedListing, PollStatus } from './types/listing.js'
 
 // --- Adapters ---
 const adapters: MarketplaceAdapter[] = [
   new SkinportAdapter(),
-  ...(process.env.CSFLOAT_API_KEY
-    ? [new CSFloatAdapter(process.env.CSFLOAT_API_KEY)]
-    : []),
   new WaxpeerAdapter(),
   new DMarketAdapter(process.env.DMARKET_PUBLIC_KEY, process.env.DMARKET_PRIVATE_KEY),
-  new Buff163Adapter(process.env.BUFF163_SESSION ?? '', process.env.BUFF163_PROXY),
-  new CsMoneyAdapter(),
-  new SkinsMonkeyAdapter(),
   ...(process.env.STEAMANALYST_API_KEY
     ? [new SteamAnalystAdapter(process.env.STEAMANALYST_API_KEY)]
     : []),
@@ -57,23 +47,6 @@ async function upsertListings(listings: NormalisedListing[]): Promise<void> {
 
   const marketplace = listings[0].marketplace
   let filtered = listings
-
-  // Bulk CSFloat sanity check vs Skinport reference prices (one query instead of one per listing)
-  if (marketplace === 'csfloat') {
-    const names = [...new Set(listings.map(l => l.market_hash_name))]
-    const ref = await db.query<{ market_hash_name: string; price_usd: string }>(`
-      SELECT s.market_hash_name, l.price_usd
-      FROM listings l
-      JOIN skins s ON s.id = l.skin_id
-      JOIN marketplaces m ON m.id = l.marketplace_id
-      WHERE s.market_hash_name = ANY($1) AND m.slug = 'skinport'
-    `, [names])
-    const skinportPrices = new Map(ref.rows.map(r => [r.market_hash_name, Number(r.price_usd)]))
-    filtered = listings.filter(l => {
-      const sp = skinportPrices.get(l.market_hash_name)
-      return !sp || l.price_usd >= sp * 0.15
-    })
-  }
 
   if (filtered.length === 0) return
 
@@ -202,8 +175,8 @@ async function main() {
 
   await refreshFxRates()
 
-  // Skinport + Waxpeer + CSFloat + Steam on startup
-  await pollAll(['skinport', 'waxpeer', 'csfloat', 'steam'])
+  // Skinport + Waxpeer + DMarket on startup
+  await pollAll(['skinport', 'waxpeer', 'dmarket'])
 
   // backfill images after the startup poll so newly created skins get images immediately
   await refreshImages()
@@ -222,12 +195,6 @@ async function main() {
 
   // Skinport, Waxpeer, DMarket on regular interval
   cron.schedule(cronExpr, () => pollAll(['skinport', 'waxpeer', 'dmarket']))
-
-  // CSFloat has a strict daily rate limit — poll every 4 hours only
-  cron.schedule('0 */4 * * *', () => pollAll(['csfloat']))
-
-  // Buff163 data updates ~daily; 6h cadence gives fresh prices without hammering the session
-  cron.schedule('0 */6 * * *', () => pollAll(['buff163']))
 
   // SteamAnalyst: single-call bulk endpoint, poll every 2h (12 req/day, well within free tier)
   cron.schedule('0 */2 * * *', () => pollAll(['steam']))
